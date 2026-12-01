@@ -187,7 +187,8 @@ try {
   await desk.getByText(complete, { exact: true }).waitFor();
   await desk.getByRole('link', { name: 'Notes', exact: true }).click();
   await desk.getByRole('link', { name: 'Rounding observations' }).click();
-  assert.equal(await desk.getByLabel('Note Markdown').inputValue(), markdown);
+  const lines = await desk.getByLabel('Note Markdown').locator(':scope > .cm-line').allTextContents();
+  assert.equal(lines.join('\n'), markdown);
   const img = desk.getByRole('img', { name: 'rounding.png' });
   await img.waitFor();
   assert.equal(await img.getAttribute('src'), 'data:image/png;base64,' + downloaded.files[0]);
