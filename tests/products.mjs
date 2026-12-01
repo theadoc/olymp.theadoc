@@ -47,7 +47,7 @@ async function desktopPage(service) {
 async function credentials(page, button) {
   await page.getByLabel('Login name').fill('rounding-proof');
   await page.getByLabel('Password').fill('rounding proof passphrase');
-  await page.getByRole('button', { name: button, exact: true }).click();
+  await page.getByRole('button', { name: button, exact: true }).and(page.locator('button:not(#account-open)')).click();
 }
 async function snapshot(page) {
   return page.evaluate(async () => {
@@ -91,9 +91,10 @@ try {
   let web = await browser.newPage();
   web.on('pageerror', e => console.error('Vizint:', e.message));
   await web.goto(site + '/rounding/');
+  const guestTags = () => web.evaluate(async () => (await import('/storage.mjs')).readTags());
   await web.frameLocator('iframe').locator('#options button').first().click();
-  await eventually(async () => (await web.evaluate(async () => (await import('/storage.mjs')).readRecords())).length > 0);
-  const guestRecords = await web.evaluate(async () => (await import('/storage.mjs')).readRecords());
+  await eventually(async () => (await guestTags()).length > 0);
+  const guestRecords = await guestTags();
   await web.locator('#account-open').click();
   await web.locator('#account-mode').click();
   await credentials(web, 'Create account');
@@ -104,12 +105,14 @@ try {
   await desk.getByText('Fully synced at revision 0', { exact: true }).waitFor();
   await browser.setOffline(true);
   await web.frameLocator('iframe').locator('body').evaluate(() => {
+    parent.postMessage({ type: 'progress', id: crypto.randomUUID(), data: { score: 1 } }, '*');
     parent.postMessage({ type: 'remember-tags', tags: ['rounding'], signal: 'practiced', weight: 1 }, '*');
   });
-  await eventually(async () => (await snapshot(web)).heads.some(head => head.key.startsWith('vizint/tag/')));
+  await eventually(async () => (await snapshot(web)).heads.length === 2);
   const local = await snapshot(web);
-  assert.equal(local.heads.length, 1);
-  const tag = local.heads[0].value;
+  const tag = local.heads.find(head => head.key.startsWith('vizint/tag/')).value;
+  const progress = local.heads.find(head => head.key.startsWith('vizint/progress/')).value;
+  assert.deepEqual(progress.data, { score: 1 });
   assert.equal(tag.tag, 'rounding');
   assert.equal(tag.source, 'rounding');
   let lostAck = false;
@@ -178,7 +181,7 @@ try {
   assert.equal(note.value.text, markdown);
   assert.deepEqual(downloaded.files, [image.toString('base64')]);
   assert.equal(remaining, note.files[0].length - 1);
-  assert.equal(downloaded.heads.length, 2);
+  assert.equal(downloaded.heads.length, 3);
 
   await app.close();
   app = undefined;
@@ -206,10 +209,26 @@ try {
   console.log('Both clients restarted. Complete heads and', image.length,
     'offline image bytes agree. Retry fetched', remaining, 'remaining chunks. Confirmed revision', revision);
   await browser.setOffline(false);
+  const fresh = await chromium.launch({ headless: true });
+  try {
+    const other = await fresh.newPage();
+    await other.goto(site);
+    await other.locator('#account-open').click();
+    await credentials(other, 'Sign in');
+    await other.getByText(complete, { exact: true }).waitFor({ state: 'attached' });
+    const copied = await other.evaluate(async () => {
+      const storage = await import('/storage.mjs');
+      return { tags: await storage.readTags(), progress: await storage.readProgress('rounding') };
+    });
+    assert.deepEqual(copied.tags, [tag]);
+    assert.deepEqual(copied.progress, [progress]);
+  } finally {
+    await fresh.close();
+  }
   await web.locator('#account-open').click();
   await web.getByRole('button', { name: 'Sign out' }).click();
   await web.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
-  assert.deepEqual(await web.evaluate(async () => (await import('/storage.mjs')).readRecords()), guestRecords);
+  assert.deepEqual(await guestTags(), guestRecords);
   await desk.getByRole('link', { name: 'Account' }).click();
   await desk.getByRole('button', { name: 'Sign out' }).click();
   await desk.getByLabel('Login name').waitFor();

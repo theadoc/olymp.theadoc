@@ -14,11 +14,11 @@ Both consumers vendor the 1.1.0 archive with SHA-256 `4266f2c8533f31e2b440879b96
 
 | Exercise | Observed result |
 |---|---|
-| Round while disconnected, reconnect, lose the successful PUT response | The open Recent practice route updated automatically. The SQLite replica contained the original learning-event ID once, and the single skill row displayed the original UTC timestamp. Both devices confirmed revision 1. |
+| Write Vizint progress and a weighted tag while disconnected, reconnect, lose the successful PUT response | Both records retain their original identities and timestamps. A fresh Vizint profile can read them after sync. |
 | Attach a four-chunk PNG on desktop, interrupt vizint after one chunk | Desktop confirmed revision 3. Vizint retained its previous readable manifest and its earlier confirmation. |
 | Restart vizint, retry automatically, disconnect again | Vizint fetched the other three chunks. Its complete note and all 936,914 original image bytes were readable offline. |
 | Restart desktop and compare | Both persisted manifests agreed, including heads, attachment order and superseded operation IDs. Both had pending=false. Both sessions reported revision 3 on the service. The reopened desktop editor read the same bytes from SQLite. |
-| Sign out | Vizint reopened its prior guest practice. Desktop reopened its empty guest workspace. |
+| Sign out | Vizint reopened its own guest tags. Desktop reopened its empty guest workspace. |
 
 ### Reproduce
 
