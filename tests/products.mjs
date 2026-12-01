@@ -92,25 +92,26 @@ try {
   web.on('pageerror', e => console.error('Vizint:', e.message));
   await web.goto(site + '/rounding/');
   await web.frameLocator('iframe').locator('#options button').first().click();
-  await web.getByText('Practice attempt saved on this device.').waitFor();
+  await eventually(async () => (await web.evaluate(async () => (await import('/storage.mjs')).readRecords())).length > 0);
   const guestRecords = await web.evaluate(async () => (await import('/storage.mjs')).readRecords());
+  await web.locator('#account-open').click();
+  await web.locator('#account-mode').click();
   await credentials(web, 'Create account');
-  await web.getByText('Fully synced at revision 0', { exact: true }).waitFor();
+  await web.getByText('Fully synced at revision 0', { exact: true }).waitFor({ state: 'attached' });
   let desk = await desktopPage(service);
   await desk.getByRole('link', { name: 'Account' }).click();
   await credentials(desk, 'Sign in');
   await desk.getByText('Fully synced at revision 0', { exact: true }).waitFor();
-  await desk.getByRole('link', { name: 'Recent practice' }).click();
-  await desk.getByText('No practice recorded yet.').waitFor();
-
   await browser.setOffline(true);
-  await web.frameLocator('iframe').locator('#options button').first().click();
-  await web.getByText('Practice attempt saved on this device.').waitFor();
+  await web.frameLocator('iframe').locator('body').evaluate(() => {
+    parent.postMessage({ type: 'remember-tags', tags: ['rounding'], signal: 'practiced', weight: 1 }, '*');
+  });
+  await eventually(async () => (await snapshot(web)).heads.some(head => head.key.startsWith('vizint/tag/')));
   const local = await snapshot(web);
-  assert.equal(local.heads.length, 2);
-  const event = local.heads.find(h => h.value.kind === 'learning-event').value;
-  assert.equal(event.type, 'attempt');
-  await desk.getByText('No practice recorded yet.').waitFor();
+  assert.equal(local.heads.length, 1);
+  const tag = local.heads[0].value;
+  assert.equal(tag.tag, 'rounding');
+  assert.equal(tag.source, 'rounding');
   let lostAck = false;
   await browser.route('**/v1/base', async route => {
     if (lostAck || route.request().method() !== 'PUT') return route.continue();
@@ -120,15 +121,10 @@ try {
     await route.abort();
   });
   await browser.setOffline(false);
-  const skill = desk.getByText('Round to the nearest tenth', { exact: true });
-  await skill.waitFor();
-  assert.equal(await skill.count(), 1);
-  assert.equal(await skill.locator('xpath=../..').locator('time').getAttribute('datetime'),
-    new Date(event.occurredAtMs).toISOString());
   await eventually(async () => (await devices(web)).every(d => d.confirmed === 1));
   assert.ok(lostAck);
   console.log('Lost publication acknowledgement retried automatically.');
-  console.log('Offline attempt reached the open desktop practice route with its original timestamp.');
+  console.log('The offline tag sample synced with its original timestamp.');
 
   const image = png(600, 520);
   const markdown = '# Rounding observations\n\nA diagram from the desktop editor.';
@@ -172,7 +168,8 @@ try {
   web = await browser.newPage();
   await web.goto(site);
   const complete = 'Fully synced at revision ' + revision;
-  await web.getByText(complete, { exact: true }).waitFor();
+  await web.getByText(complete, { exact: true }).waitFor({ state: 'attached' });
+  await desk.getByRole('link', { name: 'Account' }).click();
   await desk.getByText(complete, { exact: true }).waitFor();
   assert.deepEqual((await devices(web)).map(d => d.confirmed), [revision, revision]);
   await browser.setOffline(true);
@@ -181,12 +178,14 @@ try {
   assert.equal(note.value.text, markdown);
   assert.deepEqual(downloaded.files, [image.toString('base64')]);
   assert.equal(remaining, note.files[0].length - 1);
-  assert.equal(downloaded.heads.length, 3);
+  assert.equal(downloaded.heads.length, 2);
 
   await app.close();
   app = undefined;
   desk = await desktopPage(service);
+  await desk.getByRole('link', { name: 'Account' }).click();
   await desk.getByText(complete, { exact: true }).waitFor();
+  await desk.getByRole('link', { name: 'Notes', exact: true }).click();
   await desk.getByRole('link', { name: 'Rounding observations' }).click();
   assert.equal(await desk.getByLabel('Note Markdown').inputValue(), markdown);
   const img = desk.getByRole('img', { name: 'rounding.png' });
@@ -202,15 +201,13 @@ try {
   assert.equal(downloaded.pending, false);
   assert.equal(stored.pending, false);
   assert.equal(stored.revision, revision);
-  assert.deepEqual(stored.base.heads.filter(h => h.value?.kind === 'learning-event').map(h => h.value), [event]);
-  await desk.getByRole('link', { name: 'Recent practice' }).click();
-  await desk.getByText('Round to the nearest tenth', { exact: true }).waitFor();
-  assert.equal(await desk.locator('main time').count(), 1);
+  assert.deepEqual(stored.base.heads.filter(h => h.key.startsWith('vizint/tag/')).map(h => h.value), [tag]);
   console.log('Both clients restarted. Complete heads and', image.length,
     'offline image bytes agree. Retry fetched', remaining, 'remaining chunks. Confirmed revision', revision);
   await browser.setOffline(false);
+  await web.locator('#account-open').click();
   await web.getByRole('button', { name: 'Sign out' }).click();
-  await web.getByLabel('Login name').waitFor();
+  await web.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
   assert.deepEqual(await web.evaluate(async () => (await import('/storage.mjs')).readRecords()), guestRecords);
   await desk.getByRole('link', { name: 'Account' }).click();
   await desk.getByRole('button', { name: 'Sign out' }).click();
