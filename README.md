@@ -20,7 +20,13 @@ Signup is closed by default and returns 403 "Signups are closed". Set `OLYMP_SIG
 
 For deployment, `cargo build --locked --release --bin olymp` produces a standalone executable with embedded browser assets. Run a single service against a private persistent data directory. Terminate HTTPS at a reverse proxy. Back up the SQLite database using a consistent SQLite backup and preserve the matching `opaque-setup-v1` file. For a browser app on another origin, proxy its `/v1/` path to the service with the path preserved. For example, Vite's `server.proxy` can map `"/v1"` to `"http://127.0.0.1:8787"`.
 
-On a dedicated Ubuntu 24.04 VPS, run `sudo bash deploy/ubuntu.sh gestalter.koljasam.com` from the checkout. The script builds Olymp, installs its systemd unit, and replaces `/etc/caddy/Caddyfile` with its own site plus an import of `/etc/caddy/conf.d/*.caddy`, where other services on the same VPS keep their sites. schule.theadoc runs there too. Service data lives in `/var/lib/olymp`. Rerun the script from an updated checkout to deploy a new build. Point the domain's A record at the VPS and allow inbound TCP ports 80 and 443 so Caddy can provision HTTPS.
+Olymp runs at `https://olymp.theadoc.de` on the VPS that theadoc-infra prepares, next to theadoc and schule.theadoc. To deploy a new build, run this from the checkout on a machine with Docker or Podman:
+
+```sh
+bash deploy/deploy.sh root@theadoc.de olymp.theadoc.de
+```
+
+The script builds the binary in a `rust:1.91.1-bookworm` container, copies it over SSH and runs `deploy/install.sh`. That script installs the systemd unit `olymp` and the Caddy site `/etc/caddy/sites/olymp.caddy`. Service data lives in `/var/lib/olymp`, and theadoc-infra snapshots it nightly. `/etc/olymp.env` keeps settings across deploys; set `OLYMP_SIGNUP=open` there and restart `olymp` to allow new accounts.
 
 ## Integrate a client
 
