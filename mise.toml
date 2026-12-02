@@ -1,0 +1,6 @@
+[tasks.deploy]
+description = "Build olymp and deploy it to olymp.theadoc.de (DEPLOY_TARGET overrides root@theadoc.de)"
+run = [
+  'test -z "$(git status --porcelain)" || { echo "Uncommitted changes: commit or stash them before deploying." >&2; exit 1; }',
+  'bash deploy/deploy.sh "${DEPLOY_TARGET:-root@theadoc.de}" olymp.theadoc.de',
+]

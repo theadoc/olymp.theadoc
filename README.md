@@ -23,8 +23,10 @@ For deployment, `cargo build --locked --release --bin olymp` produces a standalo
 Olymp runs at `https://olymp.theadoc.de` on the VPS that theadoc-infra prepares, next to theadoc and schule.theadoc. To deploy a new build, run this from the checkout on a machine with Docker or Podman:
 
 ```sh
-bash deploy/deploy.sh root@theadoc.de olymp.theadoc.de
+mise run deploy      # or: bash deploy/deploy.sh root@theadoc.de olymp.theadoc.de
 ```
+
+The mise task refuses to deploy a checkout with uncommitted changes.
 
 The script builds the binary in a `rust:1.91.1-bookworm` container, copies it over SSH and runs `deploy/install.sh`. That script installs the systemd unit `olymp` and the Caddy site `/etc/caddy/sites/olymp.caddy`. Service data lives in `/var/lib/olymp`, and theadoc-infra snapshots it nightly. `/etc/olymp.env` keeps settings across deploys; set `OLYMP_SIGNUP=open` there and restart `olymp` to allow new accounts.
 
