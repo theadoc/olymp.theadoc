@@ -47,7 +47,7 @@ el("entry").onsubmit = async (event) => {
     const s = await signIn("", {
       ...fields,
       device:
-        "Olymp web · " +
+        "olymp.theadoc · " +
         (navigator.userAgentData?.platform || navigator.platform || "Browser"),
       signup: event.submitter.value === "signup",
     });

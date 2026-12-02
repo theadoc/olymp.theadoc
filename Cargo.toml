@@ -6,6 +6,7 @@ resolver = "2"
 name = "olymp"
 version = "1.0.0"
 edition = "2024"
+repository = "https://github.com/theadoc/olymp.theadoc"
 
 [dependencies]
 olymp-account = { path = "account" }

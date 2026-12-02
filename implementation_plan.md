@@ -2,52 +2,52 @@
 
 ## Integrated product checkpoint · 2026-11-25
 
-The Linux acceptance run used the TCP Olymp service, the built vizint rounding page in Chromium, and the extracted Gestalter Debian application with Electron IPC and bundled Python/SQLite. Playwright supplied credentials, answered the activity and selected a PNG in the note editor. Reads of the manifests, attachment bytes and device confirmations were assertions. All writes and retries went through the applications.
+The Linux acceptance run used the TCP Olymp service, the built theadoc rounding page in Chromium, and the extracted theadoc-desktop Debian application with Electron IPC and bundled Python/SQLite. Playwright supplied credentials, answered the activity and selected a PNG in the note editor. Reads of the manifests, attachment bytes and device confirmations were assertions. All writes and retries went through the applications.
 
 | Tested implementation | Git revision |
 |---|---|
 | Olymp service, 1.1.0 SDK and acceptance test | `35fbb66e284caa1e93c56ad6863b2c233b81fe6a` |
-| vizint | `90f5cf48d7b79a79e166f6274910c6d1d4c48906` |
-| Gestalter desktop | `d037aabf5d701dee1305a7fcd61b05f36ff0a84a` |
+| theadoc | `90f5cf48d7b79a79e166f6274910c6d1d4c48906` |
+| theadoc-desktop | `d037aabf5d701dee1305a7fcd61b05f36ff0a84a` |
 
 Both consumers vendor the 1.1.0 archive with SHA-256 `4266f2c8533f31e2b440879b96615abfefd3fc850ad85e3234c58dbc8b443c14`. Their builds verify the digest before extracting the browser runtime. The [1.1.0 contract](protocol/1.1.0.md) defines the typed record key and the correspondence between note attachment references and ordered files. The SDK commits related records in one manifest write. It compares JSON values independently of object member order and checks the durable revision before reporting a previous confirmation. HTTP and encryption remain compatible with v1.
 
 | Exercise | Observed result |
 |---|---|
-| Write Vizint progress and a weighted tag while disconnected, reconnect, lose the successful PUT response | Both records retain their original identities and timestamps. A fresh Vizint profile can read them after sync. |
-| Attach a four-chunk PNG on desktop, interrupt vizint after one chunk | Desktop confirmed revision 3. Vizint retained its previous readable manifest and its earlier confirmation. |
-| Restart vizint, retry automatically, disconnect again | Vizint fetched the other three chunks. Its complete note and all 936,914 original image bytes were readable offline. |
+| Write theadoc progress and a weighted tag while disconnected, reconnect, lose the successful PUT response | Both records retain their original identities and timestamps. A fresh theadoc profile can read them after sync. |
+| Attach a four-chunk PNG on desktop, interrupt theadoc after one chunk | Desktop confirmed revision 3. theadoc retained its previous readable manifest and its earlier confirmation. |
+| Restart theadoc, retry automatically, disconnect again | theadoc fetched the other three chunks. Its complete note and all 936,914 original image bytes were readable offline. |
 | Restart desktop and compare | Both persisted manifests agreed, including heads, attachment order and superseded operation IDs. Both had pending=false. Both sessions reported revision 3 on the service. The reopened desktop editor read the same bytes from SQLite. |
-| Sign out | Vizint reopened its own guest tags. Desktop reopened its empty guest workspace. |
+| Sign out | theadoc reopened its own guest tags. Desktop reopened its empty guest workspace. |
 
 ### Reproduce
 
 From the respective checkouts, using Node 26, Cargo 1.91.1, and the desktop project's locked Playwright and Chromium installation:
 
 ```sh
-# vizint
+# theadoc
 npm run build
-# gestalter-desktop
+# theadoc-desktop
 npm ci
 npm run package:linux
 npm test
 npm run test:package:storage
-# thia-olymp
+# olymp.theadoc
 sha256sum -c release/SHA256SUMS
 cargo build --locked --offline
 npm test
 xvfb-run -a node tests/products.mjs
 ```
 
-Each checkout also built from an isolated source copy. Olymp passed `cargo build --locked --offline && npm test`. Vizint passed `npm run build` without a dependency install. Desktop passed `npm ci --offline --no-audit --no-fund && npm run build` using the host's populated npm cache.
+Each checkout also built from an isolated source copy. Olymp passed `cargo build --locked --offline && npm test`. theadoc passed `npm run build` without a dependency install. Desktop passed `npm ci --offline --no-audit --no-fund && npm run build` using the host's populated npm cache.
 
-The [cross-product test](tests/products.mjs) defaults to the desktop development executable and adjacent product directories. Set `VIZINT_ROOT` and `GESTALTER_ROOT` to use other checkouts. For an installed desktop package, set `GESTALTER_TEST_LAUNCHER=/usr/bin/gestalter`. The harness starts both servers on temporary loopback ports, allocates its own data directories, interrupts HTTP responses and restarts the client processes.
+The [cross-product test](tests/products.mjs) defaults to the desktop development executable and adjacent product directories. Set `THEADOC_ROOT` and `THEADOC_DESKTOP_ROOT` to use other checkouts. For an installed desktop package, set `GESTALTER_TEST_LAUNCHER=/usr/bin/gestalter`. The harness starts both servers on temporary loopback ports, allocates its own data directories, interrupts HTTP responses and restarts the client processes.
 
 On this host we ran the extracted package with Electron's Chromium sandbox enabled using the host's installed, root-owned Chromium helper. Reproduce from Olymp:
 
 ```sh
 stage=$(mktemp -d)
-dpkg-deb -x ../gestalter-desktop/release/gestalter-desktop_0.1.0_amd64.deb "$stage"
+dpkg-deb -x ../theadoc-desktop/release/gestalter-desktop_0.1.0_amd64.deb "$stage"
 mv "$stage/opt/gestalter/chrome-sandbox" "$stage/opt/gestalter/chrome-sandbox.unprivileged"
 ln -s /opt/google/chrome/chrome-sandbox "$stage/opt/gestalter/chrome-sandbox"
 GESTALTER_TEST_LAUNCHER="$stage/usr/bin/gestalter" xvfb-run -a node tests/products.mjs

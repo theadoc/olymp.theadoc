@@ -10,8 +10,8 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { png } from './image.js';
 
-const desktop = resolve(process.env.GESTALTER_ROOT || '../gestalter-desktop');
-const vizint = resolve(process.env.VIZINT_ROOT || '../vizint');
+const desktop = resolve(process.env.THEADOC_DESKTOP_ROOT || process.env.GESTALTER_ROOT || '../theadoc-desktop');
+const theadoc = resolve(process.env.THEADOC_ROOT || process.env.VIZINT_ROOT || '../theadoc');
 const require = createRequire(join(desktop, 'package.json'));
 const { chromium, _electron } = require('playwright');
 const temp = await mkdtemp(join(tmpdir(), 'olymp-products-'));
@@ -85,11 +85,11 @@ try {
     OLYMP_DATA: join(temp, 'service'), OLYMP_LISTEN: '127.0.0.1:0', OLYMP_SIGNUP: 'open',
   }, /listening on (.*)/);
   const service = 'http://' + address;
-  const site = await server(process.execPath, [join(vizint, 'scripts/serve.mjs')],
+  const site = await server(process.execPath, [join(theadoc, 'scripts/serve.mjs')],
     { OLYMP_ORIGIN: service, PORT: '0' }, /listening on (.*)/);
   browser = await chromium.launchPersistentContext(join(temp, 'browser'), { headless: true });
   let web = await browser.newPage();
-  web.on('pageerror', e => console.error('Vizint:', e.message));
+  web.on('pageerror', e => console.error('theadoc:', e.message));
   await web.goto(site + '/rounding/');
   const guestTags = () => web.evaluate(async () => (await import('/storage.mjs')).readTags());
   await web.frameLocator('iframe').locator('#options button').first().click();
@@ -156,13 +156,13 @@ try {
     const { request } = await import('/olymp/client.js');
     return (await request(session.origin, 'base', { session })).revision;
   });
-  await eventually(async () => (await devices(web)).find(d => d.device === 'Gestalter desktop').confirmed === revision);
+  await eventually(async () => (await devices(web)).find(d => d.device === 'theadoc-desktop').confirmed === revision);
   const list = await devices(web);
   assert.ok(revision >= 2);
-  assert.ok(list.find(d => d.device === 'Vizint').confirmed < revision);
+  assert.ok(list.find(d => d.device === 'theadoc').confirmed < revision);
   assert.equal((await snapshot(web)).files.length, 0);
   assert.notEqual(await web.locator('#olymp-status').textContent(), 'Fully synced at revision ' + revision);
-  console.log('Interrupted image download after one chunk. Vizint had not confirmed revision', revision);
+  console.log('Interrupted image download after one chunk. theadoc had not confirmed revision', revision);
 
   await browser.close();
   browser = await chromium.launchPersistentContext(join(temp, 'browser'), { headless: true });

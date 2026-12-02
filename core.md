@@ -1,8 +1,8 @@
-# Olymp
+# olymp.theadoc
 
-One learner account connects vizint, Gestalter desktop and Gestalter mobile across devices. Sign-in enables automatic end-to-end encrypted replication of the entire personal base. Each fully synced app holds a local copy of all records and attachment bytes, including kinds its own UI never renders. New Thia clients can interoperate by understanding existing gestalts.
+One learner account connects theadoc, theadoc-desktop and theadoc-mobile across devices. Sign-in enables automatic end-to-end encrypted replication of the entire personal base. Each fully synced app holds a local copy of all records and attachment bytes, including kinds its own UI never renders. New theadoc clients can interoperate by understanding existing gestalts.
 
-The server manages accounts, device sessions and encrypted sync. Clients unlock the base, commit local changes and reconcile them. Keep the sign-up and sign-in experience turnkey, reusing the existing OPAQUE-based flow. Interaktiv is independent.
+The server manages accounts, device sessions and encrypted sync. Clients unlock the base, commit local changes and reconcile them. Keep the sign-up and sign-in experience turnkey, reusing the existing OPAQUE-based flow. schule.theadoc operates independently.
 
 ## Data ownership
 

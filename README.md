@@ -1,4 +1,4 @@
-# Olymp 1.1.0
+# olymp.theadoc
 
 Olymp gives each signed-in device a complete local replica of a learner's base. The service stores OPAQUE credentials, device sessions, encrypted manifests and encrypted attachment chunks in SQLite. The embedded account page lets a learner register with a login name and password, sign in, see each session's last confirmed revision and sign out.
 
@@ -20,7 +20,7 @@ Signup is closed by default and returns 403 "Signups are closed". Set `OLYMP_SIG
 
 For deployment, `cargo build --locked --release --bin olymp` produces a standalone executable with embedded browser assets. Run a single service against a private persistent data directory. Terminate HTTPS at a reverse proxy. Back up the SQLite database using a consistent SQLite backup and preserve the matching `opaque-setup-v1` file. For a browser app on another origin, proxy its `/v1/` path to the service with the path preserved. For example, Vite's `server.proxy` can map `"/v1"` to `"http://127.0.0.1:8787"`.
 
-On a dedicated Ubuntu 24.04 VPS, run `sudo bash deploy/ubuntu.sh gestalter.koljasam.com` from the checkout. The script builds Olymp, installs its systemd unit, and replaces `/etc/caddy/Caddyfile` with its own site plus an import of `/etc/caddy/conf.d/*.caddy`, where other services on the same VPS keep their sites. Thia Interaktiv runs there too. Service data lives in `/var/lib/olymp`. Rerun the script from an updated checkout to deploy a new build. Point the domain's A record at the VPS and allow inbound TCP ports 80 and 443 so Caddy can provision HTTPS.
+On a dedicated Ubuntu 24.04 VPS, run `sudo bash deploy/ubuntu.sh gestalter.koljasam.com` from the checkout. The script builds Olymp, installs its systemd unit, and replaces `/etc/caddy/Caddyfile` with its own site plus an import of `/etc/caddy/conf.d/*.caddy`, where other services on the same VPS keep their sites. schule.theadoc runs there too. Service data lives in `/var/lib/olymp`. Rerun the script from an updated checkout to deploy a new build. Point the domain's A record at the VPS and allow inbound TCP ports 80 and 443 so Caddy can provision HTTPS.
 
 ## Integrate a client
 
@@ -28,9 +28,9 @@ Pin the [1.1.0 protocol](protocol/1.1.0.md) or install the vendored npm archive 
 
 ```sh
 # From an adjacent consumer repository, verify the pin, then install it.
-(cd ../thia-olymp && sha256sum -c release/SHA256SUMS)
+(cd ../olymp.theadoc && sha256sum -c release/SHA256SUMS)
 mkdir -p vendor
-cp ../thia-olymp/release/thia-olymp-1.1.1.tgz vendor/
+cp ../olymp.theadoc/release/thia-olymp-1.1.1.tgz vendor/
 npm install --save-exact ./vendor/thia-olymp-1.1.1.tgz
 ```
 
@@ -58,7 +58,7 @@ const status = await replica.syncStatus();
 
 For signed-out local work, allocate a fresh profile with `createLocal()`, persist its random ID in the app's active profile selection, and use a Replica with that session and browserStore without starting network sync. Reopen with `resumeLocal(id)`. When the learner chooses to include that profile on sign-in, close the editor and call `adoptLocal({session: local, store: browserStore(local)}, session, browserStore(session))`. It binds the source to one account, re-encrypts its attachments and preserves operation IDs. If interrupted, use `resumeLocal(id, session)` and retry the adoption. Forget the active guest ID after success. Create a fresh guest for subsequent signed-out use. An account switch always opens the selected account's separate replica.
 
-Use the exported `recordKey(record)` for thia-gestalts records. Pass an ordered list of note image bytes matching the attachment references. Use `writeBatch(prepare)` to commit related records together. See the application mapping in the protocol.
+Use the exported `recordKey(record)` for theadoc-core records. Pass an ordered list of note image bytes matching the attachment references. Use `writeBatch(prepare)` to commit related records together. See the application mapping in the protocol.
 
 Native clients may implement the wire protocol directly. A custom JS store supplies `scope = JSON.stringify([origin, accountId])`, `lock(asyncFunction)`, `state()/save(state)` and `chunk(id)/saveChunk(id,bytes)`. Use an exclusive lock across all writers and synchronizers of that scope. A missing value returns undefined. Manifest replacement must be atomic, and writes must be durable when resolved. Store encrypted bytes unchanged. Allocate protected app-local storage for the manifest, which contains decrypted records. The browser binding stores the non-extractable local HKDF key and session in IndexedDB. A client with missing or evicted storage must download and verify its replica again.
 

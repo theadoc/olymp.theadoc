@@ -24,7 +24,7 @@ mv -f /opt/olymp/olymp.new /opt/olymp/olymp
 
 cat >/etc/systemd/system/olymp.service <<'UNIT'
 [Unit]
-Description=Olymp account and sync service
+Description=olymp.theadoc account and sync service
 After=network.target
 
 [Service]
