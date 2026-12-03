@@ -1,92 +1,105 @@
-// Optional browser acceptance test, with the same stream transport as the
-// protocol suite. OLYMP_PLAYWRIGHT may identify an installed Playwright module.
+// Optional browser acceptance test of the browser binding: IndexedDB store,
+// Web Locks, remembered sessions and the relay WebSocket in Firefox.
+// OLYMP_PLAYWRIGHT may identify an installed Playwright module, for example
+// ../theadoc-desktop/node_modules/playwright/index.mjs.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { connectedFetch } from "./http.js";
+import { join, extname } from "node:path";
+import { service } from "./harness.js";
+
 const { firefox } = await import(process.env.OLYMP_PLAYWRIGHT || "playwright");
 const data = await mkdtemp(join(tmpdir(), "olymp-browser-"));
-const server = spawn(
-  "sh",
-  ["-c", "exec target/debug/olymp --connected-stdin <&3"],
-  {
-    env: { ...process.env, OLYMP_DATA: data, OLYMP_SIGNUP: "open" },
-    stdio: ["ignore", "pipe", "pipe", "pipe"],
-  },
-);
-await once(server.stdout, "data");
-const http = connectedFetch(server.stdio[3]);
+const cleanup = [];
+const t = { after: (f) => cleanup.push(f) };
+const { origin } = await service(t, data);
 const browser = await firefox.launch({ headless: true, timeout: 15000 });
-try {
-  const page = await browser.newPage();
+const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm" };
+
+// Each context has its own IndexedDB, like a separate device.
+async function device() {
+  const context = await browser.newContext();
+  const page = await context.newPage();
   page.on("pageerror", (e) => console.error(e));
-  await page.route("**/*", async (route) => {
-    const req = route.request();
-    const response = await http(req.url(), {
-      method: req.method(),
-      headers: await req.allHeaders(),
-      body: req.postDataBuffer(),
-    });
+  await page.route(origin + "/sdk/**", async (route) => {
+    const path = new URL(route.request().url()).pathname.slice("/sdk/".length);
     await route.fulfill({
-      status: response.status,
-      contentType:
-        response.headers.get("Content-Type") || "application/octet-stream",
-      body: Buffer.from(await response.arrayBuffer()),
+      contentType: types[extname(path)],
+      body: await readFile(new URL("../web/" + path, import.meta.url)),
     });
   });
-  const name = page.getByLabel("Login name"),
-    password = page.getByLabel("Password");
-  await page.goto("http://localhost:8787/");
-  await name.fill("browser-user");
-  await password.fill("browser passphrase");
-  await page.getByRole("button", { name: "Create account" }).click();
-  await page
-    .getByRole("heading", { name: "browser-user" })
-    .waitFor({ timeout: 15000 });
-  await page.getByText("Fully synced at revision 0", { exact: true }).waitFor();
-  const write = await page.evaluate(async () => {
-    const { Replica } = await import("/client.js");
-    const { remembered, browserStore } = await import("/browser.js");
-    const session = await remembered.read();
-    const replica = new Replica(session, browserStore(session));
-    await replica.put("unrendered", { kind: "app.future" }, [
-      new Uint8Array([4, 9, 17]),
-    ]);
-    return await replica.sync();
-  });
-  assert.equal(write, 1);
-  await page.reload();
-  await page.getByText("Last confirmed revision 1", { exact: true }).waitFor();
-  const local = await page.evaluate(async () => {
-    const { Replica } = await import("/client.js");
-    const { remembered, browserStore } = await import("/browser.js");
-    const session = await remembered.read();
-    const replica = new Replica(session, browserStore(session));
+  await page.goto(origin + "/");
+  return page;
+}
+const open = `
+  const sdk = await import("/sdk/client.js");
+  const { remembered, browserStore } = await import("/sdk/browser.js");
+  const session = await remembered.read();
+  const replica = session && new sdk.Replica(session, browserStore(session));
+`;
+
+try {
+  const desktop = await device(),
+    phone = await device();
+  const signIn = (page, device, signup) =>
+    page.evaluate(
+      async ([device, signup]) => {
+        const { signIn } = await import("/sdk/client.js");
+        const { remembered } = await import("/sdk/browser.js");
+        const session = await signIn("", {
+          name: "browser-user",
+          password: "browser passphrase",
+          device,
+          signup,
+        });
+        await remembered.save(session);
+      },
+      [device, signup],
+    );
+  await signIn(desktop, "Firefox desktop", true);
+  await signIn(phone, "Firefox phone", false);
+  await desktop.evaluate(`(async () => {${open}
+    await replica.put("unrendered", { kind: "app.future" }, [new Uint8Array([4, 9, 17])]);
+    replica.start();
+    window.replica = replica;
+  })()`);
+  const peers = await phone.evaluate(`(async () => {${open}
+    replica.start();
+    return replica.sync();
+  })()`);
+  assert.equal(peers, 1);
+  assert.equal(await desktop.evaluate("window.replica.sync()"), 1);
+
+  // The phone's copy survives a reload and reads offline from IndexedDB.
+  await phone.reload();
+  const local = await phone.evaluate(`(async () => {${open}
     const [record] = await replica.records();
-    return [
-      record.value,
-      Array.from(await replica.attachment(record.files[0])),
-    ];
-  });
-  assert.deepEqual(local, [{ kind: "app.future" }, [4, 9, 17]]);
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await name.waitFor();
-  await name.fill("second-user");
-  await password.fill("second passphrase");
-  await page.getByRole("button", { name: "Create account" }).click();
-  await page.getByRole("heading", { name: "second-user" }).waitFor();
-  await page.getByText("Fully synced at revision 0", { exact: true }).waitFor();
-  assert.equal(await page.locator("#devices li").count(), 1);
+    return [record.value, Array.from(await replica.attachment(record.files[0])), replica.status];
+  })()`);
+  assert.deepEqual(local, [{ kind: "app.future" }, [4, 9, 17], "Not syncing"]);
+
+  const listed = await desktop.evaluate(`(async () => {${open}
+    return (await sdk.devices(session)).map((d) => [d.device, d.current, d.online]);
+  })()`);
+  assert.deepEqual(listed, [
+    ["Firefox desktop", true, true],
+    ["Firefox phone", false, false],
+  ]);
+
+  // Sign out clears the remembered session; the old token no longer works.
+  await desktop.evaluate(`(async () => {${open}
+    window.replica.close();
+    await sdk.logout(session);
+    await remembered.clear(session);
+  })()`);
+  assert.equal(await desktop.evaluate(`(async () => {${open} return session ?? null; })()`), null);
   console.log(
     "Firefox " +
       browser.version() +
-      ": registration, device list, durable IndexedDB records and bytes, reload, logout and account switch passed.",
+      ": sign-up, relay sync between two browser profiles, durable IndexedDB records and bytes, device list and sign-out passed.",
   );
 } finally {
   await browser.close();
-  server.kill();
+  for (const f of cleanup) await f();
   await rm(data, { recursive: true, force: true });
 }

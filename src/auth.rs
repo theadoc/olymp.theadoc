@@ -66,12 +66,11 @@ async fn logout(
     SignedIn(_): SignedIn,
     headers: HeaderMap,
 ) -> ApiResult<axum::http::StatusCode> {
-    state.db.with(|db| {
-        db.execute(
-            "DELETE FROM sessions WHERE token_hash=?1",
-            [token_hash(session_token(&headers).unwrap())],
-        )
-    })?;
+    let session = token_hash(session_token(&headers).unwrap());
+    state
+        .db
+        .with(|db| db.execute("DELETE FROM sessions WHERE token_hash=?1", [&session]))?;
+    state.relay.close_session(&session);
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

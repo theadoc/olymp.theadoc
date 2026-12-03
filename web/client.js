@@ -1,4 +1,4 @@
-// Olymp v1.1.0 — shared browser / native JS binding.
+// Olymp v2.0.0 — shared browser / native JS binding.
 import sodium from "./sodium/libsodium-wrappers.mjs";
 import init, { PasswordExchange } from "./opaque/opaque.js";
 
@@ -7,7 +7,7 @@ const decode = new TextDecoder("utf-8", { fatal: true });
 const aad = (...parts) => utf8.encode(JSON.stringify(parts));
 const CHUNK = 262144;
 const empty = () => ({ heads: [], removed: [] });
-const initial = () => ({ base: empty(), revision: 0, pending: false });
+const initial = () => ({ base: empty() });
 const bytes = (s) => Uint8Array.fromBase64(s);
 const base64 = (b) => b.toBase64();
 
@@ -147,9 +147,26 @@ export async function request(
         "Request failed (" + response.status + ")",
     );
   if (response.status === 204) return;
-  if (path.startsWith("chunks/"))
-    return new Uint8Array(await response.arrayBuffer());
   return response.json();
+}
+
+// Account management. Each takes a signed-in session.
+export const devices = (session) =>
+  request(session.origin, "devices", { session });
+export const revokeDevice = (session, id) =>
+  request(session.origin, "devices/" + encodeURIComponent(id), {
+    session,
+    method: "DELETE",
+  });
+export const deleteAccount = (session) =>
+  request(session.origin, "account", { session, method: "DELETE" });
+// Revokes this session. A session the service already rejected counts as signed out.
+export async function logout(session) {
+  try {
+    await request(session.origin, "logout", { session, method: "POST" });
+  } catch (e) {
+    if (e.status !== 401) throw e;
+  }
 }
 
 export async function signIn(
@@ -323,29 +340,73 @@ export function recordKey({ kind, id }) {
   return "gestalt/" + JSON.stringify([kind, id]);
 }
 
-export class Replica {
+// Peer message types inside relay frames: u32 target/source ‖ type ‖ body.
+const HAVE = 1,
+  MANIFEST = 2,
+  WANT = 3,
+  BLOB = 4;
+// Chunks requested from one peer at a time. Keeps the relay's per-device queue short.
+const WINDOW = 8;
+const HEX = /^[0-9a-f]{64}$/;
+const plural = (n) => n + (n === 1 ? " device" : " devices");
+
+// Identifies a manifest by its operation IDs, which are immutable.
+async function manifestDigest(base) {
+  const heads = base.heads.map((h) => h.id).sort();
+  const removed = [...base.removed].sort();
+  return digest(utf8.encode(JSON.stringify([heads, removed])));
+}
+function validManifest(m) {
+  return (
+    m &&
+    Array.isArray(m.heads) &&
+    Array.isArray(m.removed) &&
+    m.removed.every((id) => typeof id === "string") &&
+    m.heads.every(
+      (h) =>
+        h &&
+        typeof h.id === "string" &&
+        typeof h.key === "string" &&
+        typeof h.deleted === "boolean" &&
+        Array.isArray(h.files) &&
+        h.files.every((f) => Array.isArray(f) && f.every((id) => HEX.test(id))),
+    )
+  );
+}
+function relayUrl(origin) {
+  const url = new URL("/v1/relay", origin || globalThis.location.href);
+  url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
+  return url.href;
+}
+
+// A complete local replica that syncs with the account's other devices while
+// they are connected to the relay at the same time. The service stores nothing.
+// Emits "change" after merging another device's records and "status" on
+// connection and sync changes.
+export class Replica extends EventTarget {
   #session;
   #store;
-  #call;
-  #timer;
-  #soonTimer;
-  #run;
-  #again = false;
+  #socket;
+  #ws = null;
+  #self = 0;
+  #peers = new Map();
+  #digest;
+  #started = false;
+  #rejected = false;
+  #problem = null;
+  #retry = 1000;
+  #retryTimer;
+  #inbox = Promise.resolve();
   // Chunks already authenticated in this session. Content addressing keeps them valid.
   #verified = new Set();
   #abort = new AbortController();
-  status = "Offline";
-  constructor(session, store, call = request) {
+  constructor(session, store, { socket = (url) => new WebSocket(url) } = {}) {
+    super();
     if (store.scope !== JSON.stringify([session.origin, session.account.id]))
       throw Error("Replica account mismatch");
     this.#session = session;
     this.#store = store;
-    this.#call = (path, options) =>
-      call(session.origin, path, {
-        ...options,
-        session,
-        signal: this.#abort.signal,
-      });
+    this.#socket = socket;
   }
   async #state() {
     return (await this.#store.state()) ?? initial();
@@ -359,20 +420,45 @@ export class Replica {
       throw Error("Missing or damaged local chunk");
     return decryptContent(this.#session.key, data, this.#context("chunk"));
   }
+  async #hasChunk(id) {
+    if (this.#verified.has(id)) return true;
+    const data = await this.#store.chunk(id);
+    if (!data || (await digest(data)) !== id) return false;
+    this.#verified.add(id);
+    return true;
+  }
   async attachment(ids) {
     this.#abort.signal.throwIfAborted();
     const parts = [];
     for (const id of ids) parts.push(await this.#readChunk(id));
     return new Uint8Array(await new Blob(parts).arrayBuffer());
   }
+  get status() {
+    if (this.#session.origin === "local:") return "Local workspace";
+    if (this.#abort.signal.aborted) return "Closed";
+    if (this.#rejected) return "Sign in again";
+    if (!this.#started) return "Not syncing";
+    if (!this.#self) return "Offline";
+    if (this.#problem) return this.#problem;
+    if (!this.#peers.size) return "No other device online";
+    return (this.#synced() ? "In sync with " : "Syncing with ") +
+      plural(this.#peers.size);
+  }
   async syncStatus() {
-    const state = await this.#state();
-    if (this.status.startsWith("Fully synced")) {
-      if (state.pending) return "Pending";
-      if (this.status !== "Fully synced at revision " + state.revision)
-        return "Awaiting confirmation";
-    }
     return this.status;
+  }
+  // The other devices connected right now.
+  peers() {
+    return [...this.#peers].map(([peer, p]) => ({
+      peer,
+      device: p.device,
+      synced: p.digest === this.#digest && !p.incoming,
+    }));
+  }
+  #synced() {
+    return [...this.#peers.values()].every(
+      (p) => p.digest === this.#digest && !p.incoming,
+    );
   }
   async records() {
     this.#abort.signal.throwIfAborted();
@@ -419,6 +505,7 @@ export class Replica {
             );
             const ref = await digest(chunk);
             await this.#store.saveChunk(ref, chunk);
+            this.#verified.add(ref);
             ids.push(ref);
           }
           files.push(ids);
@@ -439,146 +526,250 @@ export class Replica {
         ids.push(id);
       }
       if (!ids.length) return ids;
-      await this.#store.save({ ...state, pending: true });
-      this.status = "Pending";
+      await this.#store.save(state);
+      this.#digest = await manifestDigest(state.base);
       return ids;
     });
-    if (ids.length && this.#timer) this.#soon();
+    if (ids.length) this.#announce();
     return ids;
   }
   remove(key, observed) {
     return this.put(key, null, [], { observed, deleted: true });
   }
-  start(interval = 5000) {
-    if (this.#timer) return;
+
+  // Connect to the relay and keep reconnecting until closed or rejected.
+  start() {
+    if (this.#started) return;
     this.#abort.signal.throwIfAborted();
-    const tick = () => this.sync().catch(() => {});
-    globalThis.addEventListener?.("online", tick, {
-      signal: this.#abort.signal,
-    });
-    this.#timer = setInterval(tick, interval);
-    tick();
+    if (this.#session.origin === "local:") throw Error("Sign in to sync");
+    this.#started = true;
+    globalThis.addEventListener?.(
+      "online",
+      () => {
+        this.#retry = 1000;
+        if (!this.#ws) this.#connect();
+      },
+      { signal: this.#abort.signal },
+    );
+    this.#connect();
   }
   close() {
+    if (this.#abort.signal.aborted) return;
     this.#abort.abort();
-    clearInterval(this.#timer);
-    clearTimeout(this.#soonTimer);
-    this.#timer = null;
-    this.status = "Closed";
+    clearTimeout(this.#retryTimer);
+    this.#ws?.close(1000);
+    this.#ws = null;
+    this.#changed("status");
   }
-  // Coalesce bursts of local writes into one round.
-  #soon(delay = 300) {
-    clearTimeout(this.#soonTimer);
-    this.#soonTimer = setTimeout(() => this.sync().catch(() => {}), delay);
-  }
-  // Network transfers run outside the account lock so local writes never wait
-  // on the service. Only the snapshot and the final merge-and-save are locked.
-  sync() {
-    if (this.#run) {
-      this.#again = true;
-      return this.#run;
-    }
-    this.#run = (async () => {
-      this.#abort.signal.throwIfAborted();
-      this.status = "Syncing";
-      for (let i = 0; i < 5; i++) {
-        try {
-          return await this.#round();
-        } catch (e) {
-          if (e.status !== 409 || i === 4) throw e;
+  // Resolves with the number of connected devices once this replica holds the
+  // same records as every one of them. Rejects when closed, rejected or after timeout.
+  sync({ timeout = 30000 } = {}) {
+    if (!this.#started) return Promise.reject(Error("Replica not started"));
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (this.#abort.signal.aborted || this.#rejected) {
+          done();
+          reject(Error(this.status));
+        } else if (this.#self && this.#digest && this.#synced() && !this.#problem) {
+          done();
+          resolve(this.#peers.size);
         }
-      }
-    })()
-      .catch((e) => {
-        this.status = this.#abort.signal.aborted
-          ? "Closed"
-          : e.status === 413 || e.name === "QuotaExceededError"
-            ? "Storage limit reached"
-            : e.status === 401
-              ? "Sign in again"
-              : e instanceof TypeError || e.name === "TimeoutError"
-                ? "Connection unavailable"
-                : "Sync incomplete";
-        throw e;
-      })
-      .finally(() => {
-        this.#run = null;
-        if (this.#again && this.#timer) this.#soon(0);
-        this.#again = false;
-      });
-    return this.#run;
+      };
+      const timer = setTimeout(() => {
+        done();
+        reject(Error("Sync timed out: " + this.status));
+      }, timeout);
+      const done = () => {
+        clearTimeout(timer);
+        this.removeEventListener("status", check);
+      };
+      this.addEventListener("status", check);
+      check();
+    });
   }
-  async #chunk(id) {
-    if (this.#verified.has(id)) return;
-    let data = await this.#store.chunk(id);
-    if (!data || (await digest(data)) !== id) {
-      data = await this.#call("chunks/" + id);
-      if ((await digest(data)) !== id) throw Error("Invalid remote chunk");
-      await decryptContent(this.#session.key, data, this.#context("chunk"));
-      await this.#store.saveChunk(id, data);
-    } else {
-      await decryptContent(this.#session.key, data, this.#context("chunk"));
-    }
-    this.#verified.add(id);
+
+  #changed(type) {
+    this.dispatchEvent(new Event(type));
+    if (type !== "status") this.dispatchEvent(new Event("status"));
   }
-  async #round() {
-    if (this.#session.origin === "local:") throw Error("Sign in to sync");
-    const { base } = await this.#store.lock(() => this.#state());
-    let { revision, envelope } = await this.#call("base");
-    const remote = envelope
-      ? JSON.parse(
-          decode.decode(
-            await decryptContent(
-              this.#session.key,
-              bytes(envelope),
-              this.#context("manifest", revision),
-            ),
-          ),
-        )
-      : empty();
-    const combined = merge(base, remote);
-    const chunks = references(combined);
-    const missing = await this.#call("missing", { method: "POST", json: chunks });
-    for (const id of chunks) await this.#chunk(id);
-    for (const id of missing) {
-      const data = await this.#store.chunk(id);
-      if (!data || (await digest(data)) !== id)
-        throw Error("Missing or damaged local chunk");
-      await this.#call("chunks/" + id, { method: "PUT", binary: data });
-    }
-    if (missing.length || !same(combined, remote)) {
-      const sealed = await encryptContent(
-        this.#session.key,
-        utf8.encode(JSON.stringify(combined)),
-        this.#context("manifest", revision + 1),
+  #connect() {
+    if (this.#abort.signal.aborted || this.#rejected || this.#ws) return;
+    clearTimeout(this.#retryTimer);
+    const ws = this.#socket(relayUrl(this.#session.origin));
+    this.#ws = ws;
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () =>
+      ws.send(
+        JSON.stringify({
+          token: this.#session.token,
+          account: this.#session.account.id,
+        }),
       );
-      const accepted = await this.#call("base", {
-        method: "PUT",
-        json: { revision, envelope: base64(sealed), chunks },
-      });
-      if (accepted !== revision + 1)
-        throw Error("Invalid revision acknowledgement");
-      revision = accepted;
+    ws.onmessage = ({ data }) => {
+      this.#inbox = this.#inbox
+        .then(() => (this.#ws === ws ? this.#receive(data) : undefined))
+        .catch((e) => {
+          if (this.#ws !== ws || this.#abort.signal.aborted) return;
+          this.#problem =
+            e?.name === "QuotaExceededError"
+              ? "Storage limit reached"
+              : "Sync incomplete";
+          this.#changed("status");
+        });
+    };
+    ws.onclose = ({ code }) => {
+      if (this.#ws !== ws) return;
+      this.#ws = null;
+      this.#self = 0;
+      this.#peers.clear();
+      if (code === 4001 || code === 4003) this.#rejected = true;
+      else if (!this.#abort.signal.aborted) {
+        this.#retryTimer = setTimeout(() => this.#connect(), this.#retry);
+        this.#retry = Math.min(this.#retry * 2, 30000);
+      }
+      this.#changed("status");
+    };
+  }
+  #send(to, type, body) {
+    const ws = this.#ws;
+    if (!ws || !this.#self) return;
+    const frame = new Uint8Array(5 + body.length);
+    new DataView(frame.buffer).setUint32(0, to);
+    frame[4] = type;
+    frame.set(body, 5);
+    ws.send(frame);
+  }
+  async #sendSealed(to, type, value) {
+    const body = await encryptContent(
+      this.#session.key,
+      utf8.encode(JSON.stringify(value)),
+      aad("olymp", 2, this.#session.account.id, "peer", type),
+    );
+    this.#send(to, type, body);
+  }
+  async #openSealed(type, body) {
+    return JSON.parse(
+      decode.decode(
+        await decryptContent(
+          this.#session.key,
+          body,
+          aad("olymp", 2, this.#session.account.id, "peer", type),
+        ),
+      ),
+    );
+  }
+  // Tell peers our digest and push the manifest to peers known to differ.
+  // Each (peer, digest) pair gets the manifest at most once, so exchanges end.
+  #announce(to = 0) {
+    if (!this.#self || !this.#digest) return;
+    const digest = this.#digest;
+    (async () => {
+      await this.#sendSealed(to, HAVE, { digest });
+      let base;
+      for (const [id, p] of this.#peers) {
+        if ((to && id !== to) || !p.digest || p.digest === digest || p.sent === digest)
+          continue;
+        p.sent = digest;
+        base ??= (await this.#state()).base;
+        await this.#sendSealed(id, MANIFEST, base);
+      }
+    })().catch(() => {});
+    this.#changed("status");
+  }
+  async #receive(data) {
+    if (typeof data === "string") {
+      const message = JSON.parse(data);
+      if (message.type === "welcome") {
+        this.#self = message.peer;
+        this.#retry = 1000;
+        this.#problem = null;
+        for (const { peer, device } of message.peers)
+          this.#peers.set(peer, { device });
+        this.#digest ??= await manifestDigest((await this.#state()).base);
+        this.#announce();
+      } else if (message.type === "join") {
+        this.#peers.set(message.peer, { device: message.device });
+        this.#announce(message.peer);
+      } else if (message.type === "leave") {
+        this.#peers.delete(message.peer);
+        this.#changed("status");
+      }
+      return;
     }
-    // Writes made during the transfer stay pending for the next round.
-    const pending = await this.#store.lock(async () => {
+    const frame = new Uint8Array(data);
+    if (frame.length < 5) return;
+    const from = new DataView(frame.buffer).getUint32(0);
+    const peer = this.#peers.get(from);
+    if (!peer) return;
+    const type = frame[4],
+      body = frame.subarray(5);
+    if (type === HAVE) {
+      peer.digest = (await this.#openSealed(HAVE, body)).digest;
+      if (peer.digest !== this.#digest && peer.sent !== this.#digest) {
+        peer.sent = this.#digest;
+        await this.#sendSealed(from, MANIFEST, (await this.#state()).base);
+      }
+      this.#changed("status");
+    } else if (type === MANIFEST) {
+      const remote = await this.#openSealed(MANIFEST, body);
+      if (!validManifest(remote)) throw Error("Invalid manifest");
+      const base = peer.incoming
+        ? merge(peer.incoming.base, remote)
+        : remote;
+      const combined = merge((await this.#state()).base, base);
+      const missing = [];
+      for (const id of references(combined))
+        if (!(await this.#hasChunk(id))) missing.push(id);
+      peer.incoming = { base, queue: missing, waiting: new Set() };
+      await this.#continue(from, peer);
+    } else if (type === WANT) {
+      const wanted = await this.#openSealed(WANT, body);
+      const known = new Set(references((await this.#state()).base));
+      for (const id of wanted) {
+        if (!known.has(id)) continue;
+        const data = await this.#store.chunk(id);
+        if (data && (await digest(data)) === id) this.#send(from, BLOB, data);
+      }
+    } else if (type === BLOB) {
+      const incoming = peer.incoming;
+      const id = await digest(body);
+      if (!incoming?.waiting.has(id)) return;
+      await decryptContent(this.#session.key, body, this.#context("chunk"));
+      await this.#store.saveChunk(id, body.slice());
+      this.#verified.add(id);
+      incoming.waiting.delete(id);
+      if (!incoming.waiting.size) await this.#continue(from, peer);
+    }
+  }
+  // Request the next window of chunks, or merge once every referenced chunk is local.
+  async #continue(from, peer) {
+    const incoming = peer.incoming;
+    while (incoming.queue.length && (await this.#hasChunk(incoming.queue[0])))
+      incoming.queue.shift();
+    if (incoming.queue.length) {
+      const next = incoming.queue.splice(0, WINDOW);
+      next.forEach((id) => incoming.waiting.add(id));
+      await this.#sendSealed(from, WANT, next);
+      this.#changed("status");
+      return;
+    }
+    peer.incoming = null;
+    const changed = await this.#store.lock(async () => {
       this.#abort.signal.throwIfAborted();
       const current = await this.#state();
-      const next = merge(current.base, combined);
-      const pending = !same(next, combined);
-      await this.#store.save({
-        ...current,
-        base: next,
-        revision: Math.max(current.revision ?? 0, revision),
-        pending,
-      });
-      return pending;
+      const base = merge(current.base, incoming.base);
+      for (const id of references(base))
+        if (!(await this.#hasChunk(id))) throw Error("Missing chunk " + id);
+      const digest = await manifestDigest(base);
+      if (digest === (await manifestDigest(current.base))) return false;
+      await this.#store.save({ ...current, base });
+      this.#digest = digest;
+      return true;
     });
-    await this.#call("confirm", { method: "POST", json: { revision } });
-    this.#abort.signal.throwIfAborted();
-    this.status = pending ? "Pending" : "Fully synced at revision " + revision;
-    if (pending) this.#again = true;
-    return revision;
+    if (changed) {
+      this.#changed("change");
+      this.#announce();
+    } else this.#changed("status");
   }
 }
 
@@ -642,7 +833,6 @@ export async function adoptLocal(local, destination, target) {
       await target.save({
         ...dst,
         base: merge(dst.base, { heads, removed: state.base.removed }),
-        pending: true,
       });
     });
   });

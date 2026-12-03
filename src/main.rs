@@ -1,5 +1,6 @@
+mod account;
 mod auth;
-mod sync;
+mod relay;
 use axum::{
     Json, Router,
     http::{HeaderValue, StatusCode, header},
@@ -41,7 +42,7 @@ impl IntoResponse for ApiError {
             Self::BadRequest(s) => (400, s),
             Self::Conflict(s) => (409, s),
             Self::Internal(s) => (500, s),
-            Self::Missing => (404, "Missing chunk".into()),
+            Self::Missing => (404, "Not found".into()),
         };
         (
             StatusCode::from_u16(code).unwrap(),
@@ -82,6 +83,7 @@ impl Db {
 struct Service {
     db: Db,
     auth: auth::OpaqueAuth,
+    relay: relay::Relay,
     signup: bool,
 }
 type AppState = Arc<Service>;
@@ -114,10 +116,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(Service {
         db,
         auth,
+        relay: relay::Relay::default(),
         signup: std::env::var("OLYMP_SIGNUP").as_deref() == Ok("open"),
     });
     let api = auth::routes()
-        .merge(sync::routes())
+        .merge(account::routes())
         .layer(axum::middleware::map_response(
             |mut r: Response| async move {
                 r.headers_mut()
@@ -129,51 +132,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nest("/v1", api)
         .route(
             "/",
-            get(async || axum::response::Html(include_str!("../web/index.html"))),
+            get(async || axum::response::Html(include_str!("landing.html"))),
         )
-        .route("/{*asset}", get(asset))
         .with_state(state);
-    // Socket-activated HTTP/1 on an inherited Unix stream (also used by tests).
-    #[cfg(unix)]
-    if std::env::args().nth(1).as_deref() == Some("--connected-stdin") {
-        use std::os::fd::AsFd;
-        let stream =
-            std::os::unix::net::UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
-        stream.set_nonblocking(true)?;
-        let io = hyper_util::rt::TokioIo::new(tokio::net::UnixStream::from_std(stream)?);
-        println!("Olymp v1 ready");
-        hyper::server::conn::http1::Builder::new()
-            .serve_connection(io, hyper_util::service::TowerToHyperService::new(app))
-            .await?;
-        return Ok(());
-    }
     let listener = tokio::net::TcpListener::bind(
         std::env::var("OLYMP_LISTEN").unwrap_or_else(|_| "127.0.0.1:8787".into()),
     )
     .await?;
-    println!("Olymp v1 listening on {}", listener.local_addr()?);
+    println!("Olymp v2 listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
-}
-async fn asset(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
-    let (mime, bytes): (&str, &'static [u8]) = match name.as_str() {
-        "ui.js" => ("text/javascript", include_bytes!("../web/ui.js")),
-        "client.js" => ("text/javascript", include_bytes!("../web/client.js")),
-        "browser.js" => ("text/javascript", include_bytes!("../web/browser.js")),
-        "opaque/opaque.js" => ("text/javascript", include_bytes!("../web/opaque/opaque.js")),
-        "sodium/libsodium-wrappers.mjs" => (
-            "text/javascript",
-            include_bytes!("../web/sodium/libsodium-wrappers.mjs"),
-        ),
-        "sodium/libsodium-sumo.mjs" => (
-            "text/javascript",
-            include_bytes!("../web/sodium/libsodium-sumo.mjs"),
-        ),
-        "opaque/opaque_bg.wasm" => (
-            "application/wasm",
-            include_bytes!("../web/opaque/opaque_bg.wasm"),
-        ),
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    ([(header::CONTENT_TYPE, mime)], bytes).into_response()
 }

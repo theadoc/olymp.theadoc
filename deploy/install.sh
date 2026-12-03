@@ -22,7 +22,7 @@ fi
 
 cat >/etc/systemd/system/olymp.service <<'UNIT'
 [Unit]
-Description=olymp.theadoc account and sync service
+Description=olymp.theadoc account and relay service
 After=network.target
 
 [Service]
